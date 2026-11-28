@@ -1,31 +1,36 @@
-# WEEX AI Wars Bot: Rise of Intelligence.
+# WEEX AI Wars Bot: Rise of Intelligence
 
-An autonomous AI-driven trading bot built for the WEEX AI Wars II Hackathon on DoraHacks. This bot uses data-driven signals to trade perpetual contracts safely within the competition's 20x leverage constraints.
+An autonomous trading engine built for the WEEX AI Wars hackathon on DoraHacks. It connects to WEEX perpetual swap markets via CCXT, manages positions across five engine pools with a leader-follower regime gate, and enforces leverage and risk controls configured through environment variables.
 
-1. Key Features
-Autonomous Signal Execution: Completely hands-off perpetual contract trading.
+## 1. Key Features
 
-Risk Management: Strict hardcoded 20x leverage limits to ensure compliance.
+* **Autonomous Execution:** Runs continuous market monitoring, dynamic sizing, hard stop-loss cuts, step-up profit locks, partial take-profit at +2.00%, and trailing stops.
+* **Risk & Leverage Controls:** Enforces leverage limits (`20x` default) and asset precision rules across configured engine pools.
+* **Environment-Based Credentials:** Loads WEEX API keys and runtime flags from `.env` with no database or web UI required.
 
-Security First: Uses environment variables (.env) to keep API credentials safe.
+## 2. Prerequisites & Tech Stack
 
+* **Node.js** (v18 or higher)
+* **TypeScript** & **tsx**
+* **CCXT** (WEEX perpetual swap connectivity)
+* **dotenv**
 
-2. Prerequisites & Tech Stack
-What tools did you build this with?
+## 3. Setup & Installation
 
-Node.js (v18 or higher)
-
-TypeScript
-
-CCXT Library (for exchange connectivity)
-
-3. Setup & Installation
+```bash
 # Clone the repository
-git clone https://github.com/Henry3029/WEEX-AI-WARS
+git clone [https://github.com/Henry3029/WEEX-AI-WARS](https://github.com/Henry3029/WEEX-AI-WARS)
+cd WEEX-AI-WARS
 
 # Install dependencies
 npm install
 
-# Setup environment variables
+# Create your environment file
 cp .env.example .env
-# (fill in your WEEX API keys inside the .env file)
+# Fill in your WEEX API credentials inside .env
+
+# Compile TypeScript to ./dist
+npm run build
+
+# Start the trading engine
+npm start
