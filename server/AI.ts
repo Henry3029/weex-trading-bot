@@ -1,7 +1,7 @@
 import 'dotenv/config';
 
+import http, { IncomingMessage } from 'http';
 import https from 'https';
-import { IncomingMessage } from 'http';
 import ccxt from 'ccxt';
 import { CONFIG } from './src/config';
 import { calculateDynamicAmount } from './src/strategy';
@@ -15,11 +15,37 @@ import {
 interface RegimeState {
   isEngine1Active: boolean;
   hasEngine1SyncedOnce: boolean;
+  engine1HardStopTriggered: boolean;
 }
+
+const ENTRY_RISE_THRESHOLD_PCT = 0.50;
 
 const WEEX_API_KEY = process.env.WEEX_API_KEY;
 const WEEX_SECRET_KEY = process.env.WEEX_SECRET_KEY || process.env.WEEX_SECRET;
 const WEEX_PASSPHRASE = process.env.WEEX_PASSPHRASE;
+
+const PORT = Number(process.env.PORT) || 3000;
+
+http
+  .createServer((req, res) => {
+    if (req.url === '/health' || req.url === '/') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          service: 'weex-single-account-ai-engine',
+          uptimeSeconds: Math.floor(process.uptime()),
+        })
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  })
+  .listen(PORT, '0.0.0.0', () => {
+    console.log(`🌐 Health check server listening on port ${PORT}`);
+  });
 
 if (!WEEX_API_KEY || !WEEX_SECRET_KEY) {
   console.error('❌ Missing WEEX_API_KEY or WEEX_SECRET_KEY in environment variables.');
@@ -96,6 +122,8 @@ async function runTradingEngine(
 ) {
   let currentAssetIndex = 0;
   let peakAvailableUSDT = 0;
+  let referencePrice: number | null = null;
+  let watchedAsset: string | null = null;
   let position: ExtendedPositionState = createInitialPositionState();
 
   console.log(`🚀 [${engineName}] Engine Initialized across pool: ${assetPool.join(', ')}`);
@@ -106,6 +134,8 @@ async function runTradingEngine(
         const syncedPosition = await syncOpenExchangePosition(exchange, assetPool);
         if (syncedPosition) {
           position = syncedPosition;
+          referencePrice = null;
+          watchedAsset = null;
         }
       }
 
@@ -121,23 +151,30 @@ async function runTradingEngine(
       const ticker = await exchange.fetchTicker(activeAsset);
       const currentPrice = ticker.last as number;
 
+      if (!currentPrice || currentPrice <= 0) {
+        await sleep(CONFIG.POLL_INTERVAL_MS);
+        continue;
+      }
+
       if (position.isHoldingPosition) {
-        if (
-          engineName !== 'ENGINE_1' &&
-          regimeState.hasEngine1SyncedOnce &&
-          !regimeState.isEngine1Active
-        ) {
+        // Force follower engines to sell immediately if ENGINE_1 hit its hard stop loss
+        if (engineName !== 'ENGINE_1' && regimeState.engine1HardStopTriggered) {
           const soldSuccessfully = await executeSell(
             exchange,
             position.activeAsset,
             position.tradeAmountUnits,
             currentPrice,
-            'ENGINE_1_COLLAPSE_EMERGENCY_SELL'
+            'ENGINE_1_HARD_STOP_CASCADE_SELL'
           );
 
           if (soldSuccessfully) {
+            console.log(
+              `🚨 [${engineName}] Force-sold ${position.activeAsset} because ENGINE_1 hit hard stop loss.`
+            );
             position = createInitialPositionState();
-            position.lastExitReason = 'ENGINE_1_COLLAPSE_EMERGENCY_SELL';
+            position.lastExitReason = 'ENGINE_1_HARD_STOP_CASCADE_SELL';
+            referencePrice = currentPrice;
+            watchedAsset = activeAsset;
             await sleep(CONFIG.POLL_INTERVAL_MS);
             continue;
           }
@@ -154,23 +191,49 @@ async function runTradingEngine(
 
         if (wasHoldingBefore && !position.isHoldingPosition) {
           const exitReason = position.lastExitReason || '';
-
-          if (
+          const hitHardStop =
             exitReason === 'HARD_STOP_LOSS_HIT' ||
-            exitReason === 'ENGINE_1_MINUS_1_PCT_CUT'
-          ) {
+            exitReason === 'ENGINE_1_MINUS_1_PCT_CUT';
+
+          if (hitHardStop) {
             currentAssetIndex = (currentAssetIndex + 1) % assetPool.length;
           }
 
           if (engineName === 'ENGINE_1') {
             regimeState.isEngine1Active = false;
+            regimeState.engine1HardStopTriggered = hitHardStop;
           }
+
+          // Reset baseline to exit price to watch for the next +0.50% move
+          referencePrice = currentPrice;
+          watchedAsset = position.activeAsset || activeAsset;
         }
       } else {
+        // Follower engines wait until ENGINE_1 starts and is not in a hard-stop cascade
         if (
           engineName !== 'ENGINE_1' &&
-          (!regimeState.hasEngine1SyncedOnce || !regimeState.isEngine1Active)
+          (!regimeState.hasEngine1SyncedOnce ||
+            !regimeState.isEngine1Active ||
+            regimeState.engine1HardStopTriggered)
         ) {
+          await sleep(CONFIG.POLL_INTERVAL_MS);
+          continue;
+        }
+
+        if (watchedAsset !== activeAsset || referencePrice === null) {
+          referencePrice = currentPrice;
+          watchedAsset = activeAsset;
+          console.log(
+            `👀 [${engineName}] Watching ${activeAsset} from fixed baseline $${referencePrice.toFixed(4)} (needs +${ENTRY_RISE_THRESHOLD_PCT.toFixed(2)}% to enter)`
+          );
+          await sleep(CONFIG.POLL_INTERVAL_MS);
+          continue;
+        }
+
+        const moveFromBaselinePct =
+          ((currentPrice - referencePrice) / referencePrice) * 100;
+
+        if (moveFromBaselinePct < ENTRY_RISE_THRESHOLD_PCT) {
           await sleep(CONFIG.POLL_INTERVAL_MS);
           continue;
         }
@@ -237,6 +300,9 @@ async function runTradingEngine(
         }
 
         if (orderSuccessful) {
+          console.log(
+            `🟢 [${engineName}] ENTERED ${activeAsset} @ $${entryPrice.toFixed(4)} (+${moveFromBaselinePct.toFixed(2)}% from $${referencePrice.toFixed(4)})`
+          );
           position = {
             isHoldingPosition: true,
             activeAsset,
@@ -250,9 +316,11 @@ async function runTradingEngine(
             tierTargetLocked: false,
             lockedProfitPct: 0,
           };
+          referencePrice = null;
 
           if (engineName === 'ENGINE_1') {
             regimeState.isEngine1Active = true;
+            regimeState.engine1HardStopTriggered = false;
           }
         }
       }
@@ -303,6 +371,7 @@ async function startTradingSystem() {
   const regimeState: RegimeState = {
     isEngine1Active: false,
     hasEngine1SyncedOnce: false,
+    engine1HardStopTriggered: false,
   };
 
   await Promise.all([
