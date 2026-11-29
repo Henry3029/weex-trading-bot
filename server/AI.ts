@@ -29,14 +29,8 @@ const PORT = Number(process.env.PORT) || 3000;
 http
   .createServer((req, res) => {
     if (req.url === '/health' || req.url === '/') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          status: 'ok',
-          service: 'weex-single-account-ai-engine',
-          uptimeSeconds: Math.floor(process.uptime()),
-        })
-      );
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': 2 });
+      res.end('OK');
       return;
     }
 
@@ -46,6 +40,7 @@ http
   .listen(PORT, '0.0.0.0', () => {
     console.log(`🌐 Health check server listening on port ${PORT}`);
   });
+
 
 if (!WEEX_API_KEY || !WEEX_SECRET_KEY) {
   console.error('❌ Missing WEEX_API_KEY or WEEX_SECRET_KEY in environment variables.');
