@@ -19,6 +19,13 @@ interface RegimeState {
 }
 
 const ENTRY_RISE_THRESHOLD_PCT = 0.50;
+const DRY_RUN_ENABLED =
+  typeof (CONFIG as any).DRY_RUN === 'boolean'
+    ? (CONFIG as any).DRY_RUN
+    : process.env.DRY_RUN !== 'false';
+const DRY_RUN_BALANCE_USDT =
+  Number((CONFIG as any).DRY_RUN_BALANCE_USDT ?? process.env.DRY_RUN_BALANCE_USDT ?? 20000) ||
+  20000;
 
 const WEEX_API_KEY = process.env.WEEX_API_KEY;
 const WEEX_SECRET_KEY = process.env.WEEX_SECRET_KEY || process.env.WEEX_SECRET;
@@ -41,7 +48,6 @@ http
     console.log(`🌐 Health check server listening on port ${PORT}`);
   });
 
-
 if (!WEEX_API_KEY || !WEEX_SECRET_KEY) {
   console.error('❌ Missing WEEX_API_KEY or WEEX_SECRET_KEY in environment variables.');
   process.exit(1);
@@ -63,6 +69,23 @@ function startSelfPinger() {
         console.error('[Pinger] Ping failed:', err.message);
       });
   }, 600000);
+}
+
+async function fetchInitialBaselinePrice(
+  exchange: any,
+  symbol: string,
+  fallbackPrice: number
+): Promise<number> {
+  try {
+    // Seed baseline from the current 1h candle open so deploys don't miss an ongoing +0.50% move
+    const candles = await exchange.fetchOHLCV(symbol, '1h', undefined, 1);
+    if (Array.isArray(candles) && candles.length > 0 && candles[0][1] > 0) {
+      return Number(candles[0][1]);
+    }
+  } catch (err: any) {
+    console.warn(`⚠️ [Baseline Seed Warning] Using live tick for ${symbol}: ${err.message}`);
+  }
+  return fallbackPrice;
 }
 
 async function syncOpenExchangePosition(
@@ -119,13 +142,14 @@ async function runTradingEngine(
   let peakAvailableUSDT = 0;
   let referencePrice: number | null = null;
   let watchedAsset: string | null = null;
+  let hasInitializedBaseline = false;
   let position: ExtendedPositionState = createInitialPositionState();
 
   console.log(`🚀 [${engineName}] Engine Initialized across pool: ${assetPool.join(', ')}`);
 
   while (true) {
     try {
-      if (!position.isHoldingPosition && !CONFIG.DRY_RUN) {
+      if (!position.isHoldingPosition && !DRY_RUN_ENABLED) {
         const syncedPosition = await syncOpenExchangePosition(exchange, assetPool);
         if (syncedPosition) {
           position = syncedPosition;
@@ -199,50 +223,56 @@ async function runTradingEngine(
             regimeState.engine1HardStopTriggered = hitHardStop;
           }
 
-          // Reset baseline to exit price to watch for the next +0.50% move
           referencePrice = currentPrice;
           watchedAsset = position.activeAsset || activeAsset;
         }
       } else {
-        // Follower engines wait until ENGINE_1 starts and is not in a hard-stop cascade
-        if (
-          engineName !== 'ENGINE_1' &&
-          (!regimeState.hasEngine1SyncedOnce ||
+        // Follower engines wait ONLY for ENGINE_1 to start (and not be in hard-stop cascade), then enter immediately
+        if (engineName !== 'ENGINE_1') {
+          if (
+            !regimeState.hasEngine1SyncedOnce ||
             !regimeState.isEngine1Active ||
-            regimeState.engine1HardStopTriggered)
-        ) {
-          await sleep(CONFIG.POLL_INTERVAL_MS);
-          continue;
-        }
+            regimeState.engine1HardStopTriggered
+          ) {
+            await sleep(CONFIG.POLL_INTERVAL_MS);
+            continue;
+          }
+        } else {
+          // ENGINE_1 checks for +0.50% move from baseline
+          if (watchedAsset !== activeAsset || referencePrice === null) {
+            referencePrice = !hasInitializedBaseline
+              ? await fetchInitialBaselinePrice(exchange, activeAsset, currentPrice)
+              : currentPrice;
+            hasInitializedBaseline = true;
+            watchedAsset = activeAsset;
+            const initialMovePct = ((currentPrice - referencePrice) / referencePrice) * 100;
+            console.log(
+              `👀 [ENGINE_1] Watching ${activeAsset} from baseline $${referencePrice.toFixed(4)} | Current: $${currentPrice.toFixed(4)} (${initialMovePct >= 0 ? '+' : ''}${initialMovePct.toFixed(2)}%, needs +${ENTRY_RISE_THRESHOLD_PCT.toFixed(2)}%)`
+            );
+          }
 
-        if (watchedAsset !== activeAsset || referencePrice === null) {
-          referencePrice = currentPrice;
-          watchedAsset = activeAsset;
-          console.log(
-            `👀 [${engineName}] Watching ${activeAsset} from fixed baseline $${referencePrice.toFixed(4)} (needs +${ENTRY_RISE_THRESHOLD_PCT.toFixed(2)}% to enter)`
-          );
-          await sleep(CONFIG.POLL_INTERVAL_MS);
-          continue;
-        }
+          const moveFromBaselinePct =
+            ((currentPrice - referencePrice) / referencePrice) * 100;
 
-        const moveFromBaselinePct =
-          ((currentPrice - referencePrice) / referencePrice) * 100;
-
-        if (moveFromBaselinePct < ENTRY_RISE_THRESHOLD_PCT) {
-          await sleep(CONFIG.POLL_INTERVAL_MS);
-          continue;
+          if (moveFromBaselinePct < ENTRY_RISE_THRESHOLD_PCT) {
+            await sleep(CONFIG.POLL_INTERVAL_MS);
+            continue;
+          }
         }
 
         let fetchedBalance = 0;
-        try {
-          const balance = await exchange.fetchBalance();
-          fetchedBalance = parseFloat(balance.USDT?.free || 0);
-        } catch (balErr: any) {
-          console.warn(`⚠️ [${engineName}] Balance fetch failed: ${balErr.message}`);
+        if (!DRY_RUN_ENABLED) {
+          try {
+            const balance = await exchange.fetchBalance();
+            fetchedBalance = parseFloat(balance.USDT?.free || 0);
+          } catch (balErr: any) {
+            console.warn(`⚠️ [${engineName}] Balance fetch failed: ${balErr.message}`);
+          }
         }
 
-        const currentAvailableUSDT =
-          fetchedBalance > 0 ? fetchedBalance : CONFIG.DRY_RUN ? 20000 : 0;
+        const currentAvailableUSDT = DRY_RUN_ENABLED
+          ? DRY_RUN_BALANCE_USDT
+          : fetchedBalance;
 
         if (currentAvailableUSDT > peakAvailableUSDT) {
           peakAvailableUSDT = currentAvailableUSDT;
@@ -253,6 +283,9 @@ async function runTradingEngine(
         const dynamicMargin = effectiveCapitalBase * marginAllocationRatio;
 
         if (dynamicMargin < 1) {
+          console.warn(
+            `⚠️ [${engineName}] Entry blocked: dynamicMargin ($${dynamicMargin.toFixed(2)}) < $1`
+          );
           await sleep(CONFIG.POLL_INTERVAL_MS);
           continue;
         }
@@ -266,6 +299,9 @@ async function runTradingEngine(
         );
 
         if (rawTradeAmount <= 0) {
+          console.warn(
+            `⚠️ [${engineName}] Entry blocked: rawTradeAmount <= 0 for ${activeAsset} @ $${currentPrice}`
+          );
           await sleep(CONFIG.POLL_INTERVAL_MS);
           continue;
         }
@@ -276,7 +312,7 @@ async function runTradingEngine(
         const entryPrice = currentPrice;
         let orderSuccessful = false;
 
-        if (!CONFIG.DRY_RUN) {
+        if (!DRY_RUN_ENABLED) {
           try {
             await exchange.createMarketBuyOrder(activeAsset, tradeAmount, {
               positionSide: 'LONG',
@@ -286,7 +322,8 @@ async function runTradingEngine(
             try {
               await exchange.createMarketBuyOrder(activeAsset, tradeAmount);
               orderSuccessful = true;
-            } catch (_fallbackError: any) {
+            } catch (fallbackError: any) {
+              console.error(`❌ [${engineName}] Live order failed: ${fallbackError.message}`);
               orderSuccessful = false;
             }
           }
@@ -295,9 +332,15 @@ async function runTradingEngine(
         }
 
         if (orderSuccessful) {
+          const triggerNote =
+            engineName === 'ENGINE_1' && referencePrice
+              ? ` (+${(((entryPrice - referencePrice) / referencePrice) * 100).toFixed(2)}% from $${referencePrice.toFixed(4)})`
+              : ' (Immediate entry triggered by ENGINE_1)';
+
           console.log(
-            `🟢 [${engineName}] ENTERED ${activeAsset} @ $${entryPrice.toFixed(4)} (+${moveFromBaselinePct.toFixed(2)}% from $${referencePrice.toFixed(4)})`
+            `🟢 [${engineName}] ENTERED ${activeAsset} @ $${entryPrice.toFixed(4)}${triggerNote} | Units: ${tradeAmount} | Margin: $${dynamicMargin.toFixed(2)}`
           );
+
           position = {
             isHoldingPosition: true,
             activeAsset,
@@ -331,6 +374,9 @@ async function startTradingSystem() {
   console.log('╔════════════════════════════════════════════════════════╗');
   console.log('║          WEEX SINGLE-ACCOUNT AI ENGINE ACTIVE          ║');
   console.log('╚════════════════════════════════════════════════════════╝');
+  console.log(
+    `⚙️ Mode: ${DRY_RUN_ENABLED ? `DRY_RUN ($${DRY_RUN_BALANCE_USDT.toLocaleString()} simulated USDT)` : 'LIVE TRADING'}`
+  );
 
   startSelfPinger();
 
@@ -355,11 +401,13 @@ async function startTradingSystem() {
     ])
   );
 
-  for (const asset of allAssets) {
-    try {
-      await exchange.setLeverage(CONFIG.LEVERAGE_LIMIT, asset);
-    } catch (_err: any) {
-      // Skip if leverage setup fails for a specific asset
+  if (!DRY_RUN_ENABLED) {
+    for (const asset of allAssets) {
+      try {
+        await exchange.setLeverage(CONFIG.LEVERAGE_LIMIT, asset);
+      } catch (_err: any) {
+        // Skip if leverage setup fails for a specific asset
+      }
     }
   }
 
