@@ -378,7 +378,7 @@ async function startTradingSystem() {
     `⚙️ Mode: ${DRY_RUN_ENABLED ? `DRY_RUN ($${DRY_RUN_BALANCE_USDT.toLocaleString()} simulated USDT)` : 'LIVE TRADING'}`
   );
 
-  startSelfPinger();
+ // startSelfPinger();
 
   const exchange = new ccxt.weex({
     apiKey: WEEX_API_KEY,
