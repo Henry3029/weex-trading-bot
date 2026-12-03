@@ -144,6 +144,7 @@ async function runTradingEngine(
   let watchedAsset: string | null = null;
   let hasInitializedBaseline = false;
   let position: ExtendedPositionState = createInitialPositionState();
+  const BASELINE_DROP_RESET_PCT = -1.00;
 
   console.log(`🚀 [${engineName}] Engine Initialized across pool: ${assetPool.join(', ')}`);
 
@@ -253,6 +254,16 @@ async function runTradingEngine(
 
           const moveFromBaselinePct =
             ((currentPrice - referencePrice) / referencePrice) * 100;
+            
+            if (moveFromBaselinePct <= BASELINE_DROP_RESET_PCT) {
+  const oldBaseline = referencePrice;
+  referencePrice = currentPrice;
+  console.log(
+    `📉 [ENGINE_1] Baseline reset from $${oldBaseline.toFixed(4)} to $${referencePrice.toFixed(4)} after ${moveFromBaselinePct.toFixed(2)}% dip`
+  );
+  await sleep(CONFIG.POLL_INTERVAL_MS);
+  continue;
+}
 
           if (moveFromBaselinePct < ENTRY_RISE_THRESHOLD_PCT) {
             await sleep(CONFIG.POLL_INTERVAL_MS);
