@@ -1,3 +1,5 @@
+import { CONFIG } from './config';
+
 export function calculateDynamicAmount(
   exchange: any,
   asset: string,
@@ -11,17 +13,33 @@ export function calculateDynamicAmount(
 
   const effectiveLeverage = leverage > 0 ? leverage : 1;
   const totalBuyingPower = targetMarginUSD * effectiveLeverage;
-  const rawTokenAmount = totalBuyingPower / currentPrice;
+
+  const market = exchange?.markets?.[asset];
+  const contractSize = Number(market?.contractSize) > 0 ? Number(market.contractSize) : 1;
+  const rawTokenAmount = totalBuyingPower / (currentPrice * contractSize);
 
   if (!Number.isFinite(rawTokenAmount) || rawTokenAmount <= 0) {
     return 0;
   }
 
-  if (exchange?.amountToPrecision) {
-    const precisionAmountStr = exchange.amountToPrecision(asset, rawTokenAmount);
+  const baseSymbol = asset.split('/')[0];
+  const assetRule = CONFIG.ASSET_RULES?.[baseSymbol] || CONFIG.ASSET_RULES?.['DEFAULT'];
+  const minExchangeLot = Number(market?.limits?.amount?.min) || 0;
+  const minLot = Math.max(assetRule?.minLot || 0, minExchangeLot);
+
+  let finalAmount = rawTokenAmount;
+
+  if (assetRule?.integerOnly) {
+    finalAmount = Math.floor(finalAmount);
+  } else if (exchange?.amountToPrecision) {
+    const precisionAmountStr = exchange.amountToPrecision(asset, finalAmount);
     const parsed = parseFloat(precisionAmountStr);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    finalAmount = Number.isFinite(parsed) ? parsed : 0;
   }
 
-  return rawTokenAmount;
+  if (finalAmount <= 0 || (minLot > 0 && finalAmount < minLot)) {
+    return 0;
+  }
+
+  return finalAmount;
 }

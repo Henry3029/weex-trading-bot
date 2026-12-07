@@ -1,7 +1,6 @@
 import 'dotenv/config';
 
-import http, { IncomingMessage } from 'http';
-import https from 'https';
+import http from 'http';
 import ccxt from 'ccxt';
 import { CONFIG } from './src/config';
 import { calculateDynamicAmount } from './src/strategy';
@@ -19,6 +18,7 @@ interface RegimeState {
 }
 
 const ENTRY_RISE_THRESHOLD_PCT = 0.50;
+const BASELINE_DROP_RESET_PCT = -1.00;
 const DRY_RUN_ENABLED =
   typeof (CONFIG as any).DRY_RUN === 'boolean'
     ? (CONFIG as any).DRY_RUN
@@ -33,20 +33,31 @@ const WEEX_PASSPHRASE = process.env.WEEX_PASSPHRASE;
 
 const PORT = Number(process.env.PORT) || 3000;
 
-http
-  .createServer((req, res) => {
-    if (req.url === '/health' || req.url === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': 2 });
-      res.end('OK');
-      return;
-    }
+process.on('unhandledRejection', (reason: any) => {
+  console.error('❌ [Unhandled Rejection]', reason?.message || reason);
+});
 
-    res.writeHead(404);
-    res.end();
-  })
-  .listen(PORT, '0.0.0.0', () => {
-    console.log(`🌐 Health check server listening on port ${PORT}`);
-  });
+process.on('uncaughtException', (err: Error) => {
+  console.error('❌ [Uncaught Exception]', err.message);
+});
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/health' || req.url === '/') {
+    res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': 2 });
+    res.end('OK');
+    return;
+  }
+
+  res.writeHead(404);
+  res.end();
+});
+
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`🌐 Health check server listening on port ${PORT}`);
+});
 
 if (!WEEX_API_KEY || !WEEX_SECRET_KEY) {
   console.error('❌ Missing WEEX_API_KEY or WEEX_SECRET_KEY in environment variables.');
@@ -57,17 +68,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function startSelfPinger() {
+function startMemoryMonitor() {
   setInterval(() => {
-    if (!CONFIG.RENDER_URL || CONFIG.RENDER_URL.includes('your-app-name')) return;
-    console.log('[Pinger] Firing self-ping...');
-    https
-      .get(CONFIG.RENDER_URL, (res: IncomingMessage) => {
-        console.log(`[Pinger] Response status: ${res.statusCode}`);
-      })
-      .on('error', (err: Error) => {
-        console.error('[Pinger] Ping failed:', err.message);
-      });
+    const rssMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
+    const heapMb = (process.memoryUsage().heapUsed / (1024 * 1024)).toFixed(1);
+    console.log(`🧠 [Memory] RSS: ${rssMb} MB | Heap: ${heapMb} MB`);
   }, 600000);
 }
 
@@ -77,7 +82,6 @@ async function fetchInitialBaselinePrice(
   fallbackPrice: number
 ): Promise<number> {
   try {
-    // Seed baseline from the current 1h candle open so deploys don't miss an ongoing +0.50% move
     const candles = await exchange.fetchOHLCV(symbol, '1h', undefined, 1);
     if (Array.isArray(candles) && candles.length > 0 && candles[0][1] > 0) {
       return Number(candles[0][1]);
@@ -136,15 +140,19 @@ async function runTradingEngine(
   exchange: any,
   assetPool: string[],
   marginAllocationRatio: number,
-  regimeState: RegimeState
+  regimeState: RegimeState,
+  startupDelayMs = 0
 ) {
+  if (startupDelayMs > 0) {
+    await sleep(startupDelayMs);
+  }
+
   let currentAssetIndex = 0;
   let peakAvailableUSDT = 0;
   let referencePrice: number | null = null;
   let watchedAsset: string | null = null;
   let hasInitializedBaseline = false;
   let position: ExtendedPositionState = createInitialPositionState();
-  const BASELINE_DROP_RESET_PCT = -1.00;
 
   console.log(`🚀 [${engineName}] Engine Initialized across pool: ${assetPool.join(', ')}`);
 
@@ -177,7 +185,6 @@ async function runTradingEngine(
       }
 
       if (position.isHoldingPosition) {
-        // Force follower engines to sell immediately if ENGINE_1 hit its hard stop loss
         if (engineName !== 'ENGINE_1' && regimeState.engine1HardStopTriggered) {
           const soldSuccessfully = await executeSell(
             exchange,
@@ -228,7 +235,6 @@ async function runTradingEngine(
           watchedAsset = position.activeAsset || activeAsset;
         }
       } else {
-        // Follower engines wait ONLY for ENGINE_1 to start (and not be in hard-stop cascade), then enter immediately
         if (engineName !== 'ENGINE_1') {
           if (
             !regimeState.hasEngine1SyncedOnce ||
@@ -239,7 +245,6 @@ async function runTradingEngine(
             continue;
           }
         } else {
-          // ENGINE_1 checks for +0.50% move from baseline
           if (watchedAsset !== activeAsset || referencePrice === null) {
             referencePrice = !hasInitializedBaseline
               ? await fetchInitialBaselinePrice(exchange, activeAsset, currentPrice)
@@ -254,16 +259,16 @@ async function runTradingEngine(
 
           const moveFromBaselinePct =
             ((currentPrice - referencePrice) / referencePrice) * 100;
-            
-            if (moveFromBaselinePct <= BASELINE_DROP_RESET_PCT) {
-  const oldBaseline = referencePrice;
-  referencePrice = currentPrice;
-  console.log(
-    `📉 [ENGINE_1] Baseline reset from $${oldBaseline.toFixed(4)} to $${referencePrice.toFixed(4)} after ${moveFromBaselinePct.toFixed(2)}% dip`
-  );
-  await sleep(CONFIG.POLL_INTERVAL_MS);
-  continue;
-}
+
+          if (moveFromBaselinePct <= BASELINE_DROP_RESET_PCT) {
+            const oldBaseline = referencePrice;
+            referencePrice = currentPrice;
+            console.log(
+              `📉 [ENGINE_1] Baseline reset from $${oldBaseline.toFixed(4)} to $${referencePrice.toFixed(4)} after ${moveFromBaselinePct.toFixed(2)}% dip`
+            );
+            await sleep(CONFIG.POLL_INTERVAL_MS);
+            continue;
+          }
 
           if (moveFromBaselinePct < ENTRY_RISE_THRESHOLD_PCT) {
             await sleep(CONFIG.POLL_INTERVAL_MS);
@@ -374,7 +379,8 @@ async function runTradingEngine(
         }
       }
     } catch (networkError: any) {
-      console.warn(`[${engineName} Network Warning] ${networkError.message}`);
+      const cleanMsg = String(networkError?.message || networkError).split('<html>')[0].trim();
+      console.warn(`[${engineName} Network Warning] ${cleanMsg}`);
     }
 
     await sleep(CONFIG.POLL_INTERVAL_MS);
@@ -389,13 +395,13 @@ async function startTradingSystem() {
     `⚙️ Mode: ${DRY_RUN_ENABLED ? `DRY_RUN ($${DRY_RUN_BALANCE_USDT.toLocaleString()} simulated USDT)` : 'LIVE TRADING'}`
   );
 
- // startSelfPinger();
+  startMemoryMonitor();
 
   const exchange = new ccxt.weex({
     apiKey: WEEX_API_KEY,
     secret: WEEX_SECRET_KEY,
     password: WEEX_PASSPHRASE,
-    timeout: 10000,
+    timeout: 20000,
     enableRateLimit: true,
     options: { defaultType: 'swap' },
   });
@@ -429,11 +435,11 @@ async function startTradingSystem() {
   };
 
   await Promise.all([
-    runTradingEngine('ENGINE_1', exchange, CONFIG.ENGINE_ONE, 0.20, regimeState),
-    runTradingEngine('ENGINE_2', exchange, CONFIG.ENGINE_TWO, 0.10, regimeState),
-    runTradingEngine('ENGINE_3', exchange, CONFIG.ENGINE_THREE, 0.10, regimeState),
-    runTradingEngine('ENGINE_4', exchange, CONFIG.ENGINE_FOUR, 0.10, regimeState),
-    runTradingEngine('ENGINE_5', exchange, CONFIG.ENGINE_FIVE, 0.10, regimeState),
+    runTradingEngine('ENGINE_1', exchange, CONFIG.ENGINE_ONE, 0.20, regimeState, 0),
+    runTradingEngine('ENGINE_2', exchange, CONFIG.ENGINE_TWO, 0.10, regimeState, 400),
+    runTradingEngine('ENGINE_3', exchange, CONFIG.ENGINE_THREE, 0.10, regimeState, 800),
+    runTradingEngine('ENGINE_4', exchange, CONFIG.ENGINE_FOUR, 0.10, regimeState, 1200),
+    runTradingEngine('ENGINE_5', exchange, CONFIG.ENGINE_FIVE, 0.10, regimeState, 1600),
   ]);
 }
 

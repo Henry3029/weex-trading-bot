@@ -75,9 +75,17 @@ export async function processActivePosition(
   // 1. HARD CUT / HARD STOP LOSS CHECK (-1.00% Cut)
   if (priceChangePct <= -1.00) {
     const slReason = engineName === 'ENGINE_1' ? 'ENGINE_1_MINUS_1_PCT_CUT' : 'HARD_STOP_LOSS_HIT';
-    console.log(`\n🛑 🚨 [HARD STOP LOSS] ${cleanAsset} hit hard stop (-1.00% / $${currentPrice}). Executing immediate exit!`);
+    console.log(
+      `\n🛑 🚨 [HARD STOP LOSS] ${cleanAsset} hit hard stop (-1.00% / $${currentPrice}). Executing immediate exit!`
+    );
 
-    const soldSuccessfully = await executeSell(exchange, activeAsset, tradeAmountUnits, currentPrice, slReason);
+    const soldSuccessfully = await executeSell(
+      exchange,
+      activeAsset,
+      tradeAmountUnits,
+      currentPrice,
+      slReason
+    );
     if (!soldSuccessfully) return position;
 
     const resetState = createInitialPositionState();
@@ -122,7 +130,13 @@ export async function processActivePosition(
         `at $${currentPrice}. Moving SL to breakeven.`
       );
 
-      const soldSuccessfully = await executeSell(exchange, activeAsset, halfUnits, currentPrice, 'PARTIAL_TP_50_PERCENT');
+      const soldSuccessfully = await executeSell(
+        exchange,
+        activeAsset,
+        halfUnits,
+        currentPrice,
+        'PARTIAL_TP_50_PERCENT'
+      );
 
       if (soldSuccessfully) {
         const remainingUnits = parseFloat((tradeAmountUnits - halfUnits).toFixed(8));
@@ -144,8 +158,8 @@ export async function processActivePosition(
 
   // 4. DYNAMIC TRAILING STOP ADJUSTMENT (After Partial TP)
   if (hasTakenPartialProfit) {
-    const TRAILING_DISTANCE_PCT = 0.0050; // 0.50% trailing distance
-    const calculatedTrailingStop = currentHighestPrice * (1 - TRAILING_DISTANCE_PCT);
+    const TRAILING_DISTANCE = 0.005; // 0.50% trailing distance
+    const calculatedTrailingStop = currentHighestPrice * (1 - TRAILING_DISTANCE);
 
     if (calculatedTrailingStop > updatedStopLoss) {
       updatedStopLoss = calculatedTrailingStop;
@@ -164,9 +178,17 @@ export async function processActivePosition(
       slReason = `STEP_UP_LOCKED_PROFIT_HIT_${updatedLockedProfitPct.toFixed(2).replace('.', '_')}_PCT`;
     }
 
-    console.log(`\n🛑 [POSITION EXIT] Closing position on ${cleanAsset} via ${slReason} at $${currentPrice}.`);
+    console.log(
+      `\n🛑 [POSITION EXIT] Closing position on ${cleanAsset} via ${slReason} at $${currentPrice}.`
+    );
 
-    const soldSuccessfully = await executeSell(exchange, activeAsset, tradeAmountUnits, currentPrice, slReason);
+    const soldSuccessfully = await executeSell(
+      exchange,
+      activeAsset,
+      tradeAmountUnits,
+      currentPrice,
+      slReason
+    );
     if (!soldSuccessfully) return position;
 
     const resetState = createInitialPositionState();
