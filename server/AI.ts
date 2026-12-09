@@ -328,20 +328,29 @@ async function runTradingEngine(
           exchange.amountToPrecision(activeAsset, rawTradeAmount)
         );
         const entryPrice = currentPrice;
+        const notionalValue = tradeAmount * entryPrice;
         let orderSuccessful = false;
 
         if (!DRY_RUN_ENABLED) {
+          console.log(
+            `📤 [${engineName}] Buying ${tradeAmount} ${activeAsset} @ $${entryPrice.toFixed(4)} (Notional: $${notionalValue.toFixed(2)}, Margin: $${dynamicMargin.toFixed(2)}, Lev: ${CONFIG.LEVERAGE_LIMIT}x)`
+          );
           try {
             await exchange.createMarketBuyOrder(activeAsset, tradeAmount, {
               positionSide: 'LONG',
             });
             orderSuccessful = true;
-          } catch (_tradeError: any) {
+          } catch (primaryErr: any) {
+            console.warn(
+              `⚠️ [${engineName}] Hedge-mode buy failed (${primaryErr.message}), retrying one-way order...`
+            );
             try {
               await exchange.createMarketBuyOrder(activeAsset, tradeAmount);
               orderSuccessful = true;
             } catch (fallbackError: any) {
-              console.error(`❌ [${engineName}] Live order failed: ${fallbackError.message}`);
+              console.error(
+                `❌ [${engineName}] Live order failed: ${fallbackError.message} | qty=${tradeAmount} notional=$${notionalValue.toFixed(2)}`
+              );
               orderSuccessful = false;
             }
           }
@@ -425,12 +434,21 @@ async function startTradingSystem() {
     ])
   );
 
+  for (const asset of allAssets) {
+    const m = exchange.markets?.[asset];
+    console.log(
+      `📋 [${asset}] minQty: ${m?.limits?.amount?.min ?? 'N/A'} | minCost: ${m?.limits?.cost?.min ?? 'N/A'} | contractSize: ${m?.contractSize ?? 1}`
+    );
+  }
+
   if (!DRY_RUN_ENABLED) {
     for (const asset of allAssets) {
       try {
         await exchange.setLeverage(CONFIG.LEVERAGE_LIMIT, asset);
       } catch (err: any) {
-        console.warn(`⚠️ [Leverage Warning] Could not set ${CONFIG.LEVERAGE_LIMIT}x on ${asset}: ${err.message}`);
+        console.warn(
+          `⚠️ [Leverage Warning] Could not set ${CONFIG.LEVERAGE_LIMIT}x on ${asset}: ${err.message}`
+        );
       }
     }
   }
