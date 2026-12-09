@@ -29,7 +29,7 @@ export const CONFIG: TradeConfig = {
     'DEFAULT': { minLot: 0.001, integerOnly: false },
   },
 
-  LEVERAGE_LIMIT: 20,
+  LEVERAGE_LIMIT: 30,
   POLL_INTERVAL_MS: 3000,
   RENDER_URL: 'https://weex-ai-wars.onrender.com',
   DRY_RUN: true,

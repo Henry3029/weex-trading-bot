@@ -153,6 +153,7 @@ async function runTradingEngine(
   let watchedAsset: string | null = null;
   let hasInitializedBaseline = false;
   let position: ExtendedPositionState = createInitialPositionState();
+  let reenterImmediatelyAfterProfit = false;
 
   console.log(`🚀 [${engineName}] Engine Initialized across pool: ${assetPool.join(', ')}`);
 
@@ -229,6 +230,7 @@ async function runTradingEngine(
           if (engineName === 'ENGINE_1') {
             regimeState.isEngine1Active = false;
             regimeState.engine1HardStopTriggered = hitHardStop;
+            reenterImmediatelyAfterProfit = !hitHardStop;
           }
 
           referencePrice = currentPrice;
@@ -244,7 +246,7 @@ async function runTradingEngine(
             await sleep(CONFIG.POLL_INTERVAL_MS);
             continue;
           }
-        } else {
+        } else if (!reenterImmediatelyAfterProfit) {
           if (watchedAsset !== activeAsset || referencePrice === null) {
             referencePrice = !hasInitializedBaseline
               ? await fetchInitialBaselinePrice(exchange, activeAsset, currentPrice)
@@ -349,8 +351,12 @@ async function runTradingEngine(
 
         if (orderSuccessful) {
           const triggerNote =
-            engineName === 'ENGINE_1' && referencePrice
-              ? ` (+${(((entryPrice - referencePrice) / referencePrice) * 100).toFixed(2)}% from $${referencePrice.toFixed(4)})`
+            engineName === 'ENGINE_1'
+              ? reenterImmediatelyAfterProfit
+                ? ' (Immediate re-entry after profit exit)'
+                : referencePrice
+                  ? ` (+${(((entryPrice - referencePrice) / referencePrice) * 100).toFixed(2)}% from $${referencePrice.toFixed(4)})`
+                  : ''
               : ' (Immediate entry triggered by ENGINE_1)';
 
           console.log(
@@ -375,6 +381,7 @@ async function runTradingEngine(
           if (engineName === 'ENGINE_1') {
             regimeState.isEngine1Active = true;
             regimeState.engine1HardStopTriggered = false;
+            reenterImmediatelyAfterProfit = false;
           }
         }
       }
@@ -422,8 +429,8 @@ async function startTradingSystem() {
     for (const asset of allAssets) {
       try {
         await exchange.setLeverage(CONFIG.LEVERAGE_LIMIT, asset);
-      } catch (_err: any) {
-        // Skip if leverage setup fails for a specific asset
+      } catch (err: any) {
+        console.warn(`⚠️ [Leverage Warning] Could not set ${CONFIG.LEVERAGE_LIMIT}x on ${asset}: ${err.message}`);
       }
     }
   }
