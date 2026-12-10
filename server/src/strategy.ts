@@ -16,9 +16,9 @@ export function calculateDynamicAmount(
 
   const market = exchange?.markets?.[asset];
   const contractSize = Number(market?.contractSize) > 0 ? Number(market.contractSize) : 1;
-  const rawTokenAmount = totalBuyingPower / (currentPrice * contractSize);
+  const rawContractAmount = totalBuyingPower / (currentPrice * contractSize);
 
-  if (!Number.isFinite(rawTokenAmount) || rawTokenAmount <= 0) {
+  if (!Number.isFinite(rawContractAmount) || rawContractAmount <= 0) {
     return 0;
   }
 
@@ -27,7 +27,7 @@ export function calculateDynamicAmount(
   const minExchangeLot = Number(market?.limits?.amount?.min) || 0;
   const minLot = Math.max(assetRule?.minLot || 0, minExchangeLot);
 
-  let finalAmount = rawTokenAmount;
+  let finalAmount = rawContractAmount;
 
   if (assetRule?.integerOnly) {
     finalAmount = Math.floor(finalAmount);

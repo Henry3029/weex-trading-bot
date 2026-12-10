@@ -59,24 +59,28 @@ export async function processActivePosition(
   const elapsedTimeMs = Date.now() - entryTime;
   const timeHeldFormatted = formatDuration(elapsedTimeMs);
   const priceChangePct = ((currentPrice - entryPrice) / entryPrice) * 100;
+  const approxRoePct = priceChangePct * (CONFIG.LEVERAGE_LIMIT || 1);
 
   const currentHighestPrice = Math.max(highestPriceSinceEntry, currentPrice, entryPrice);
   const peakPriceChangePct = ((currentHighestPrice - entryPrice) / entryPrice) * 100;
 
   console.log(
     `[TRADE ACTIVE: ${cleanAsset}] Price: $${currentPrice} | Peak: +${peakPriceChangePct.toFixed(2)}% | ` +
-    `SL/TS: $${stopLossPrice.toFixed(4)} | PnL: ${priceChangePct.toFixed(2)}% | Held: ${timeHeldFormatted}`
+    `SL/TS: $${stopLossPrice.toFixed(4)} | PnL: ${priceChangePct.toFixed(2)}% (~${approxRoePct.toFixed(1)}% ROE) | Held: ${timeHeldFormatted}`
   );
 
   let updatedStopLoss = stopLossPrice;
   let updatedTierTargetLocked = tierTargetLocked;
   let updatedLockedProfitPct = lockedProfitPct;
 
-  // 1. HARD CUT / HARD STOP LOSS CHECK (-1.00% Cut)
-  if (priceChangePct <= -1.00) {
+  // 1. HARD CUT / HARD STOP LOSS CHECK (-0.85% price ≈ -25.5% ROE at 30x before fees)
+  const hardStopPriceTrigger =
+    stopLossPrice > 0 && stopLossPrice < entryPrice ? stopLossPrice : entryPrice * 0.9915;
+
+  if (currentPrice <= hardStopPriceTrigger || priceChangePct <= -0.85) {
     const slReason = engineName === 'ENGINE_1' ? 'ENGINE_1_MINUS_1_PCT_CUT' : 'HARD_STOP_LOSS_HIT';
     console.log(
-      `\n🛑 🚨 [HARD STOP LOSS] ${cleanAsset} hit hard stop (-1.00% / $${currentPrice}). Executing immediate exit!`
+      `\n🛑 🚨 [HARD STOP LOSS] ${cleanAsset} hit hard stop (${priceChangePct.toFixed(2)}% / $${currentPrice}). Executing immediate exit!`
     );
 
     const soldSuccessfully = await executeSell(
@@ -265,9 +269,13 @@ export async function executeSell(
         positionSide: 'LONG',
       });
     } catch (_hedgeModeErr: any) {
-      await exchange.createMarketSellOrder(asset, validUnits, {
-        reduceOnly: true,
-      });
+      try {
+        await exchange.createMarketSellOrder(asset, validUnits, {
+          reduceOnly: true,
+        });
+      } catch (_reduceOnlyErr: any) {
+        await exchange.createMarketSellOrder(asset, validUnits);
+      }
     }
 
     console.log(`✅ [LIVE SELL SUCCESS] Executed ${validUnits} units on ${asset}. Exit Reason: ${reason}`);

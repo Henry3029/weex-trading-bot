@@ -159,7 +159,8 @@ async function runTradingEngine(
 
   while (true) {
     try {
-      if (!position.isHoldingPosition && !DRY_RUN_ENABLED) {
+      // Only sync exchange positions when ENGINE_1 is actively trading (never while ENGINE_1 is idle)
+      if (!position.isHoldingPosition && !DRY_RUN_ENABLED && regimeState.isEngine1Active) {
         const syncedPosition = await syncOpenExchangePosition(exchange, assetPool);
         if (syncedPosition) {
           position = syncedPosition;
@@ -328,7 +329,18 @@ async function runTradingEngine(
           exchange.amountToPrecision(activeAsset, rawTradeAmount)
         );
         const entryPrice = currentPrice;
-        const notionalValue = tradeAmount * entryPrice;
+        const contractSize = Number(exchange.markets?.[activeAsset]?.contractSize || 1);
+        const notionalValue = tradeAmount * contractSize * entryPrice;
+        const maxAllowedNotional = dynamicMargin * CONFIG.LEVERAGE_LIMIT * 1.1;
+
+        if (!tradeAmount || tradeAmount <= 0 || notionalValue > maxAllowedNotional) {
+          console.warn(
+            `🛑 [${engineName}] Order sizing sanity block on ${activeAsset}: qty=${tradeAmount}, notional=$${notionalValue.toFixed(2)} exceeds maxAllowed=$${maxAllowedNotional.toFixed(2)} (margin=$${dynamicMargin.toFixed(2)}, lev=${CONFIG.LEVERAGE_LIMIT}x)`
+          );
+          await sleep(CONFIG.POLL_INTERVAL_MS);
+          continue;
+        }
+
         let orderSuccessful = false;
 
         if (!DRY_RUN_ENABLED) {
