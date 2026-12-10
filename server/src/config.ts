@@ -23,10 +23,11 @@ export const CONFIG: TradeConfig = {
 
   // Market Floor & Minimum Precision Registry
   ASSET_RULES: {
+    'BTC': { minLot: 0.0001, integerOnly: false },
     'ZEC': { minLot: 0.1, integerOnly: false },
     'BTW': { minLot: 100.0, integerOnly: true },
     '1000PEPE': { minLot: 1.0, integerOnly: true },
-    'DEFAULT': { minLot: 0.001, integerOnly: false },
+    'DEFAULT': { minLot: 0.0001, integerOnly: false },
   },
 
   LEVERAGE_LIMIT: 30,

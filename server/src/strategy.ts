@@ -32,7 +32,13 @@ export function calculateDynamicAmount(
   } else if (exchange?.amountToPrecision) {
     const precisionAmountStr = exchange.amountToPrecision(asset, finalAmount);
     const parsed = parseFloat(precisionAmountStr);
-    finalAmount = Number.isFinite(parsed) ? parsed : 0;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      finalAmount = parsed;
+    } else if (minLot > 0 && rawTokenAmount >= minLot) {
+      finalAmount = minLot;
+    } else {
+      finalAmount = rawTokenAmount;
+    }
   }
 
   if (finalAmount <= 0 || (minLot > 0 && finalAmount < minLot)) {
