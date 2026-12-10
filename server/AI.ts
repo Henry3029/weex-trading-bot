@@ -79,6 +79,23 @@ function startMemoryMonitor() {
   }, 600000);
 }
 
+function normalizeSwapSymbol(symbol: string): string {
+  return String(symbol || '').split(':')[0].trim().toUpperCase();
+}
+
+function extractPositionSize(pos: any): number {
+  return Math.abs(
+    parseFloat(
+      pos?.contracts ??
+        pos?.size ??
+        pos?.amount ??
+        pos?.info?.size ??
+        pos?.info?.holdVol ??
+        0
+    )
+  );
+}
+
 function calculateSteppedCappedMargin(
   freeBalanceUSDT: number,
   marginAllocationRatio: number
@@ -113,29 +130,52 @@ async function fetchInitialBaselinePrice(
 
 async function syncOpenExchangePosition(
   exchange: any,
-  assetPool: string[]
+  assetPool: string[],
+  engineName: string
 ): Promise<ExtendedPositionState | null> {
   try {
     const positions = await exchange.fetchPositions();
-    if (!positions || !Array.isArray(positions)) return null;
+    if (!positions || !Array.isArray(positions)) {
+      console.warn(`[${engineName} Sync] fetchPositions() returned no array.`);
+      return null;
+    }
 
-    const active = positions.find((p: any) => {
-      const size = parseFloat(p.contracts || p.size || p.amount || 0);
-      return size > 0 && assetPool.includes(p.symbol);
-    });
+    const normalizedPool = assetPool.map(normalizeSwapSymbol);
+    const nonZeroPositions = positions.filter((p: any) => extractPositionSize(p) > 0);
+
+    if (nonZeroPositions.length > 0 && engineName === 'ENGINE_1') {
+      console.log(
+        `[Sync Debug] Non-zero positions returned by WEEX:`,
+        nonZeroPositions.map((p: any) => ({
+          symbol: p.symbol,
+          size: extractPositionSize(p),
+          entryPrice: p.entryPrice ?? p.price ?? p.info?.avgOpenPrice,
+        }))
+      );
+    }
+
+    const active = nonZeroPositions.find((p: any) =>
+      normalizedPool.includes(normalizeSwapSymbol(p.symbol))
+    );
 
     if (active) {
-      const symbol = active.symbol;
-      const entryPrice = parseFloat(active.entryPrice || active.price || 0);
-      const units = parseFloat(active.contracts || active.size || active.amount || 0);
+      const matchedPoolSymbol =
+        assetPool.find(
+          (s) => normalizeSwapSymbol(s) === normalizeSwapSymbol(active.symbol)
+        ) || active.symbol;
+
+      const entryPrice = parseFloat(
+        active.entryPrice ?? active.price ?? active.info?.avgOpenPrice ?? 0
+      );
+      const units = extractPositionSize(active);
 
       if (entryPrice > 0 && units > 0) {
         console.log(
-          `\n🔍 [EXCHANGE SYNC] Found active live trade: ${units} units of ${symbol} @ $${entryPrice}`
+          `\n🔍 [${engineName} SYNC] Adopted open position: ${units} units of ${matchedPoolSymbol} @ $${entryPrice}`
         );
         return {
           isHoldingPosition: true,
-          activeAsset: symbol,
+          activeAsset: matchedPoolSymbol,
           entryPrice,
           takeProfitPrice: entryPrice * 1.0200,
           stopLossPrice: entryPrice * 0.9915,
@@ -149,7 +189,7 @@ async function syncOpenExchangePosition(
       }
     }
   } catch (err: any) {
-    console.warn(`[Sync Check Warning] Could not sync positions: ${err.message}`);
+    console.warn(`[${engineName} Sync Warning] Could not sync positions: ${err.message}`);
   }
   return null;
 }
@@ -170,6 +210,7 @@ async function runTradingEngine(
   let referencePrice: number | null = null;
   let watchedAsset: string | null = null;
   let hasInitializedBaseline = false;
+  let hasBootSynced = false;
   let position: ExtendedPositionState = createInitialPositionState();
   let reenterImmediatelyAfterProfit = false;
 
@@ -177,13 +218,19 @@ async function runTradingEngine(
 
   while (true) {
     try {
-      // Only sync exchange positions when ENGINE_1 is actively trading (never while ENGINE_1 is idle)
-      if (!position.isHoldingPosition && !DRY_RUN_ENABLED && regimeState.isEngine1Active) {
-        const syncedPosition = await syncOpenExchangePosition(exchange, assetPool);
-        if (syncedPosition) {
-          position = syncedPosition;
-          referencePrice = null;
-          watchedAsset = null;
+      // Run a one-time startup sync in live mode so existing open WEEX positions are adopted immediately
+      if (!hasBootSynced && !DRY_RUN_ENABLED) {
+        hasBootSynced = true;
+        if (!position.isHoldingPosition) {
+          const syncedPosition = await syncOpenExchangePosition(exchange, assetPool, engineName);
+          if (syncedPosition) {
+            position = syncedPosition;
+            referencePrice = null;
+            watchedAsset = null;
+            if (engineName === 'ENGINE_1') {
+              regimeState.isEngine1Active = true;
+            }
+          }
         }
       }
 
