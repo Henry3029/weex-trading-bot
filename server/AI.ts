@@ -119,7 +119,7 @@ async function syncOpenExchangePosition(
           activeAsset: symbol,
           entryPrice,
           takeProfitPrice: entryPrice * 1.0200,
-          stopLossPrice: entryPrice * 0.9900,
+          stopLossPrice: entryPrice * 0.9915,
           tradeAmountUnits: units,
           entryTime: Date.now(),
           hasTakenPartialProfit: false,
@@ -329,8 +329,7 @@ async function runTradingEngine(
           exchange.amountToPrecision(activeAsset, rawTradeAmount)
         );
         const entryPrice = currentPrice;
-        const contractSize = Number(exchange.markets?.[activeAsset]?.contractSize || 1);
-        const notionalValue = tradeAmount * contractSize * entryPrice;
+        const notionalValue = tradeAmount * entryPrice;
         const maxAllowedNotional = dynamicMargin * CONFIG.LEVERAGE_LIMIT * 1.1;
 
         if (!tradeAmount || tradeAmount <= 0 || notionalValue > maxAllowedNotional) {
@@ -389,7 +388,7 @@ async function runTradingEngine(
             activeAsset,
             entryPrice,
             takeProfitPrice: entryPrice * 1.0200,
-            stopLossPrice: entryPrice * 0.9900,
+            stopLossPrice: entryPrice * 0.9915,
             tradeAmountUnits: tradeAmount,
             entryTime: Date.now(),
             hasTakenPartialProfit: false,
