@@ -19,6 +19,9 @@ interface RegimeState {
 
 const ENTRY_RISE_THRESHOLD_PCT = 0.50;
 const BASELINE_DROP_RESET_PCT = -1.00;
+const MARGIN_STEP_BLOCK_USDT = 11;
+const HARD_MARGIN_CAP_USDT = 20;
+
 const DRY_RUN_ENABLED =
   typeof (CONFIG as any).DRY_RUN === 'boolean'
     ? (CONFIG as any).DRY_RUN
@@ -74,6 +77,22 @@ function startMemoryMonitor() {
     const heapMb = (process.memoryUsage().heapUsed / (1024 * 1024)).toFixed(1);
     console.log(`🧠 [Memory] RSS: ${rssMb} MB | Heap: ${heapMb} MB`);
   }, 600000);
+}
+
+function calculateSteppedCappedMargin(
+  freeBalanceUSDT: number,
+  marginAllocationRatio: number
+): number {
+  if (!Number.isFinite(freeBalanceUSDT) || freeBalanceUSDT <= 0) {
+    return 0;
+  }
+
+  const fullBlocks = Math.floor(freeBalanceUSDT / MARGIN_STEP_BLOCK_USDT);
+  const steppedBase =
+    fullBlocks >= 1 ? fullBlocks * MARGIN_STEP_BLOCK_USDT : freeBalanceUSDT;
+
+  const rawTargetMargin = steppedBase * marginAllocationRatio;
+  return Math.min(rawTargetMargin, HARD_MARGIN_CAP_USDT, freeBalanceUSDT);
 }
 
 async function fetchInitialBaselinePrice(
@@ -148,7 +167,6 @@ async function runTradingEngine(
   }
 
   let currentAssetIndex = 0;
-  let peakAvailableUSDT = 0;
   let referencePrice: number | null = null;
   let watchedAsset: string | null = null;
   let hasInitializedBaseline = false;
@@ -293,17 +311,14 @@ async function runTradingEngine(
           ? DRY_RUN_BALANCE_USDT
           : fetchedBalance;
 
-        if (currentAvailableUSDT > peakAvailableUSDT) {
-          peakAvailableUSDT = currentAvailableUSDT;
-        }
-
-        const effectiveCapitalBase =
-          peakAvailableUSDT > 0 ? peakAvailableUSDT : currentAvailableUSDT;
-        const dynamicMargin = effectiveCapitalBase * marginAllocationRatio;
+        const dynamicMargin = calculateSteppedCappedMargin(
+          currentAvailableUSDT,
+          marginAllocationRatio
+        );
 
         if (dynamicMargin < 1) {
           console.warn(
-            `⚠️ [${engineName}] Entry blocked: dynamicMargin ($${dynamicMargin.toFixed(2)}) < $1`
+            `⚠️ [${engineName}] Entry blocked: dynamicMargin ($${dynamicMargin.toFixed(2)}) < $1 (Free: $${currentAvailableUSDT.toFixed(2)})`
           );
           await sleep(CONFIG.POLL_INTERVAL_MS);
           continue;
@@ -319,7 +334,7 @@ async function runTradingEngine(
 
         if (rawTradeAmount <= 0) {
           console.warn(
-            `⚠️ [${engineName}] Entry blocked: rawTradeAmount <= 0 for ${activeAsset} @ $${currentPrice}`
+            `⚠️ [${engineName}] Entry blocked: rawTradeAmount <= 0 for ${activeAsset} @ $${currentPrice} (Margin: $${dynamicMargin.toFixed(2)})`
           );
           await sleep(CONFIG.POLL_INTERVAL_MS);
           continue;
@@ -330,7 +345,7 @@ async function runTradingEngine(
         );
         const entryPrice = currentPrice;
         const notionalValue = tradeAmount * entryPrice;
-        const maxAllowedNotional = dynamicMargin * CONFIG.LEVERAGE_LIMIT * 1.1;
+        const maxAllowedNotional = HARD_MARGIN_CAP_USDT * CONFIG.LEVERAGE_LIMIT * 1.1;
 
         if (!tradeAmount || tradeAmount <= 0 || notionalValue > maxAllowedNotional) {
           console.warn(
@@ -344,7 +359,7 @@ async function runTradingEngine(
 
         if (!DRY_RUN_ENABLED) {
           console.log(
-            `📤 [${engineName}] Buying ${tradeAmount} ${activeAsset} @ $${entryPrice.toFixed(4)} (Notional: $${notionalValue.toFixed(2)}, Margin: $${dynamicMargin.toFixed(2)}, Lev: ${CONFIG.LEVERAGE_LIMIT}x)`
+            `📤 [${engineName}] Buying ${tradeAmount} ${activeAsset} @ $${entryPrice.toFixed(4)} (Notional: $${notionalValue.toFixed(2)}, Margin: $${dynamicMargin.toFixed(2)} / Cap: $${HARD_MARGIN_CAP_USDT}, Lev: ${CONFIG.LEVERAGE_LIMIT}x)`
           );
           try {
             await exchange.createMarketBuyOrder(activeAsset, tradeAmount, {

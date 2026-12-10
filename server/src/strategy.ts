@@ -13,8 +13,6 @@ export function calculateDynamicAmount(
 
   const effectiveLeverage = leverage > 0 ? leverage : 1;
   const totalBuyingPower = targetMarginUSD * effectiveLeverage;
-
-  // WEEX CCXT swap market expects order amount in base asset units (e.g. 0.0014 BTC, 100 DOGE)
   const rawTokenAmount = totalBuyingPower / currentPrice;
 
   if (!Number.isFinite(rawTokenAmount) || rawTokenAmount <= 0) {
