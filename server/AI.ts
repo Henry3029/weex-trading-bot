@@ -46,7 +46,8 @@ process.on('uncaughtException', (err: Error) => {
 });
 
 const server = http.createServer((req, res) => {
-  if (req.url === '/health' || req.url === '/') {
+  const reqPath = (req.url || '/').split('?')[0].replace(/\/+$/, '') || '/';
+  if (reqPath === '/health' || reqPath === '/') {
     res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': 2 });
     res.end('OK');
     return;
@@ -55,6 +56,7 @@ const server = http.createServer((req, res) => {
   res.writeHead(404);
   res.end();
 });
+
 
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
