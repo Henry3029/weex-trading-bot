@@ -21,7 +21,7 @@ const ENTRY_RISE_THRESHOLD_PCT = 0.50;
 const BASELINE_DROP_RESET_PCT = -1.00;
 const MARGIN_STEP_BLOCK_USDT = 11;
 const HARD_MARGIN_CAP_USDT = 20;
-const SELF_PING_INTERVAL_MS = 540000; // every 4 minutes
+const SELF_PING_INTERVAL_MS = 540000; // every 9 minutes
 
 const DRY_RUN_ENABLED =
   typeof (CONFIG as any).DRY_RUN === 'boolean'
@@ -47,6 +47,8 @@ process.on('uncaughtException', (err: Error) => {
 
 const server = http.createServer((req, res) => {
   const reqPath = (req.url || '/').split('?')[0].replace(/\/+$/, '') || '/';
+  console.log(`📡 [HTTP] ${req.method || 'GET'} ${req.url || '/'} (path: ${reqPath})`);
+
   if (reqPath === '/health' || reqPath === '/') {
     res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': 2 });
     res.end('OK');
@@ -56,7 +58,6 @@ const server = http.createServer((req, res) => {
   res.writeHead(404);
   res.end();
 });
-
 
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
@@ -84,8 +85,8 @@ function startMemoryMonitor() {
 
 function startSelfPinger() {
   const rawBaseUrl =
-    (CONFIG as any).RENDER_URL ||
     process.env.RENDER_EXTERNAL_URL ||
+    (CONFIG as any).RENDER_URL ||
     `http://127.0.0.1:${PORT}`;
   const pingTarget = `${String(rawBaseUrl).replace(/\/+$/, '')}/health`;
 
@@ -246,7 +247,6 @@ async function runTradingEngine(
 
   while (true) {
     try {
-      // Run a one-time startup sync in live mode so existing open WEEX positions are adopted immediately
       if (!hasBootSynced && !DRY_RUN_ENABLED) {
         hasBootSynced = true;
         if (!position.isHoldingPosition) {
