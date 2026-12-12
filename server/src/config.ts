@@ -32,6 +32,6 @@ export const CONFIG: TradeConfig = {
 
   LEVERAGE_LIMIT: 30,
   POLL_INTERVAL_MS: 3000,
-  RENDER_URL: 'https://weex-ai-wars.onrender.com',
+    RENDER_URL: 'https://weex-trading-bot.onrender.com',
   DRY_RUN: false,
 };
