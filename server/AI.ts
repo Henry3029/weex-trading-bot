@@ -21,6 +21,7 @@ const ENTRY_RISE_THRESHOLD_PCT = 0.50;
 const BASELINE_DROP_RESET_PCT = -1.00;
 const MARGIN_STEP_BLOCK_USDT = 11;
 const HARD_MARGIN_CAP_USDT = 20;
+const SELF_PING_INTERVAL_MS = 540000; // every 4 minutes
 
 const DRY_RUN_ENABLED =
   typeof (CONFIG as any).DRY_RUN === 'boolean'
@@ -77,6 +78,31 @@ function startMemoryMonitor() {
     const heapMb = (process.memoryUsage().heapUsed / (1024 * 1024)).toFixed(1);
     console.log(`🧠 [Memory] RSS: ${rssMb} MB | Heap: ${heapMb} MB`);
   }, 600000);
+}
+
+function startSelfPinger() {
+  const rawBaseUrl =
+    (CONFIG as any).RENDER_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    `http://127.0.0.1:${PORT}`;
+  const pingTarget = `${String(rawBaseUrl).replace(/\/+$/, '')}/health`;
+
+  const sendPing = async () => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      const response = await fetch(pingTarget, { signal: controller.signal });
+      clearTimeout(timeoutId);
+      console.log(`🏓 [Self-Ping] ${pingTarget} -> ${response.status}`);
+    } catch (err: any) {
+      console.warn(`⚠️ [Self-Ping Warning] ${pingTarget} failed: ${err?.message || err}`);
+    }
+  };
+
+  setInterval(sendPing, SELF_PING_INTERVAL_MS);
+  console.log(
+    `🏓 [Self-Ping] Scheduled every ${SELF_PING_INTERVAL_MS / 1000}s to ${pingTarget}`
+  );
 }
 
 function normalizeSwapSymbol(symbol: string): string {
@@ -485,6 +511,7 @@ async function startTradingSystem() {
   );
 
   startMemoryMonitor();
+  startSelfPinger();
 
   const exchange = new ccxt.weex({
     apiKey: WEEX_API_KEY,
